@@ -1,0 +1,36 @@
+name: Compose verification
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.0
+      - name: Prepare temporary database credentials
+        run: |
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          printf 'MONGO_INITDB_ROOT_USERNAME=study_admin\nMONGO_INITDB_ROOT_PASSWORD=%s\n' "$password" > .env
+      - name: Build the stack
+        run: docker compose up -d --build --wait
+      - name: Capture Compose evidence
+        run: bash verification/compose.sh 2>&1 | tee compose-evidence.log
+      - name: Upload the terminal transcript
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-evidence
+          path: compose-evidence.log
+      - name: Report service logs on failure
+        if: failure()
+        run: docker compose logs --tail=40
