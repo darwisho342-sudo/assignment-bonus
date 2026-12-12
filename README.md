@@ -78,6 +78,236 @@ Open <http://localhost:5173>. Vite proxies `/api` to `http://127.0.0.1:3000` and
 
 The [Compose verification workflow](.github/workflows/compose-verification.yml) builds the images and captures a terminal transcript. Its [verification commands](verification/compose.sh) cover port publishing, API failures, filtering, pagination, persistence, browser refresh, an API outage, and database authentication.
 
+The curl excerpts retain the status line, content type, and body from the first successful Compose verification. [GitHub Actions run](https://github.com/darwisho342-sudo/assignment-bonus/actions/runs/49037070461)
+
+<details>
+<summary>Published ports and repeatable seed</summary>
+
+```text
+$ docker compose ps
+NAME                    IMAGE                 COMMAND                  SERVICE   CREATED          STATUS                    PORTS
+study-tracker-api-1     study-tracker-api     "docker-entrypoint.s…"   api       12 seconds ago   Up 6 seconds (healthy)
+study-tracker-mongo-1   mongo:8.0             "docker-entrypoint.s…"   mongo     12 seconds ago   Up 11 seconds (healthy)   27017/tcp
+study-tracker-nginx-1   study-tracker-nginx   "/docker-entrypoint.…"   nginx     12 seconds ago   Up Less than a second     127.0.0.1:8080->80/tcp
+
+$ docker compose exec -T api node seed.js
+Seed complete. Added 5 tasks.
+
+$ docker compose exec -T api node seed.js
+Seed complete. Added 0 tasks.
+```
+
+</details>
+
+Only the nginx row has a host port mapping. The seed added five sample tasks on the first run and zero on the second.
+
+<details>
+<summary>API errors</summary>
+
+```text
+$ curl -sSi http://127.0.0.1:8080/api/courses -H Content-Type:\ application/json --data-binary \{\"name\":
+HTTP/1.1 400 Bad Request
+Content-Type: application/json; charset=utf-8
+{"error":{"status":400,"message":"Invalid JSON","details":[]}}
+
+$ curl -sSi http://127.0.0.1:8080/api/tasks/bad-id
+HTTP/1.1 400 Bad Request
+Content-Type: application/json; charset=utf-8
+{"error":{"status":400,"message":"Invalid id","details":[]}}
+
+$ curl -sSi http://127.0.0.1:8080/api/tasks/000000000000000000000000
+HTTP/1.1 404 Not Found
+Content-Type: application/json; charset=utf-8
+{"error":{"status":404,"message":"Task not found","details":[]}}
+
+$ curl -sSi http://127.0.0.1:8080/api/tasks -H Content-Type:\ application/json -d \{\"title\":\"Missing\ course\"\,\"course\":\"000000000000000000000000\"\}
+HTTP/1.1 404 Not Found
+Content-Type: application/json; charset=utf-8
+{"error":{"status":404,"message":"Course not found","details":[]}}
+
+$ curl -sSi http://127.0.0.1:8080/api/courses -H Content-Type:\ application/json -d \{\"name\":\"x\"\,\"code\":\"X\"\}
+HTTP/1.1 400 Bad Request
+Content-Type: application/json; charset=utf-8
+{"error":{"status":400,"message":"Validation failed","details":[{"field":"name","message":"Path `name` (`x`, length 1) is shorter than the minimum allowed length (2)."}]}}
+
+$ curl -sSi http://127.0.0.1:8080/api/courses -H Content-Type:\ application/json -d \{\"name\":\"Duplicate\ course\"\,\"code\":\"\ web101\ \"\}
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+{"error":{"status":409,"message":"Duplicate value","details":[]}}
+
+$ curl -sSi -X DELETE http://127.0.0.1:8080/api/courses/6b1dd0f46b9e1938df4e5f6a
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+{"error":{"status":409,"message":"This course still has tasks","details":[]}}
+
+$ curl -sSi http://127.0.0.1:8080/api/unknown
+HTTP/1.1 404 Not Found
+Content-Type: application/json; charset=utf-8
+{"error":{"status":404,"message":"Cannot GET /api/unknown","details":[]}}
+
+
+$ docker compose exec -T api node --input-type=module < verification/internal-error.js
+Error: Simulated database failure
+    at Course.find (file:///app/[eval1]:5:29)
+    at file:///app/routes/courses.js:12:25
+    at Layer.handleRequest (/app/node_modules/router/lib/layer.js:169:33)
+    at next (/app/node_modules/router/lib/route.js:163:13)
+    at Route.dispatch (/app/node_modules/router/lib/route.js:123:3)
+    at handle (/app/node_modules/router/index.js:449:11)
+    at Layer.handleRequest (/app/node_modules/router/lib/layer.js:169:33)
+    at /app/node_modules/router/index.js:309:15
+    at processParams (/app/node_modules/router/index.js:619:12)
+    at next (/app/node_modules/router/index.js:305:5)
+HTTP/1.1 500 Internal Server Error
+{"error":{"status":500,"message":"Internal server error","details":[]}}
+```
+
+</details>
+
+Each response has the same error object. The simulated database failure printed its stack trace in the server log and returned the generic message in the HTTP response.
+
+<details>
+<summary>Status and course filters, plus page two</summary>
+
+```text
+$ curl -sSi http://127.0.0.1:8080/api/tasks\?status=doing
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+{"items":[{"title":"Practice MongoDB queries","course":{"name":"Database Systems","code":"DB201","id":"6b1dd0f46b9e1938df4e5f6e"},"status":"doing","createdAt":"2026-12-12T22:55:48.114Z","updatedAt":"2026-12-12T22:55:48.114Z","id":"6b1dd0f46b9e1938df4e5f6f"},{"title":"Test the Compose stack","course":{"name":"Web Programming","code":"WEB101","id":"6b1dd0f46b9e1938df4e5f6a"},"status":"doing","createdAt":"2026-12-12T22:55:48.088Z","updatedAt":"2026-12-12T22:55:48.088Z","id":"6b1dd0f46b9e1938df4e5f6c"}],"page":1,"limit":10,"total":2}
+
+$ curl -sSi http://127.0.0.1:8080/api/tasks\?course=6b1dd0f46b9e1938df4e5f6a
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+{"items":[{"title":"Review React Router","course":{"name":"Web Programming","code":"WEB101","id":"6b1dd0f46b9e1938df4e5f6a"},"status":"todo","createdAt":"2026-12-12T22:55:48.101Z","updatedAt":"2026-12-12T22:55:48.101Z","id":"6b1dd0f46b9e1938df4e5f6d"},{"title":"Test the Compose stack","course":{"name":"Web Programming","code":"WEB101","id":"6b1dd0f46b9e1938df4e5f6a"},"status":"doing","createdAt":"2026-12-12T22:55:48.088Z","updatedAt":"2026-12-12T22:55:48.088Z","id":"6b1dd0f46b9e1938df4e5f6c"},{"title":"Build the Express routes","course":{"name":"Web Programming","code":"WEB101","id":"6b1dd0f46b9e1938df4e5f6a"},"status":"done","createdAt":"2026-12-12T22:55:48.073Z","updatedAt":"2026-12-12T22:55:48.073Z","id":"6b1dd0f46b9e1938df4e5f6b"}],"page":1,"limit":10,"total":3}
+
+$ curl -sSi http://127.0.0.1:8080/api/tasks\?page=2\&limit=2
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+{"items":[{"title":"Review React Router","course":{"name":"Web Programming","code":"WEB101","id":"6b1dd0f46b9e1938df4e5f6a"},"status":"todo","createdAt":"2026-12-12T22:55:48.101Z","updatedAt":"2026-12-12T22:55:48.101Z","id":"6b1dd0f46b9e1938df4e5f6d"},{"title":"Test the Compose stack","course":{"name":"Web Programming","code":"WEB101","id":"6b1dd0f46b9e1938df4e5f6a"},"status":"doing","createdAt":"2026-12-12T22:55:48.088Z","updatedAt":"2026-12-12T22:55:48.088Z","id":"6b1dd0f46b9e1938df4e5f6c"}],"page":2,"limit":2,"total":5}
+```
+
+</details>
+
+<details>
+<summary>Task persistence</summary>
+
+```text
+$ curl -sSi http://127.0.0.1:8080/api/tasks -H Content-Type:\ application/json -d \{\"title\":\"Persist\ across\ Compose\ restart\"\,\"course\":\"6b1dd0f46b9e1938df4e5f6a\"\}
+HTTP/1.1 201 Created
+Content-Type: application/json; charset=utf-8
+{"title":"Persist across Compose restart","course":{"name":"Web Programming","code":"WEB101","id":"6b1dd0f46b9e1938df4e5f6a"},"status":"todo","createdAt":"2026-12-12T22:55:48.852Z","updatedAt":"2026-12-12T22:55:48.852Z","id":"6b1dd0f46b9e1938df4e5f73"}
+
+
+$ docker compose down
+ Container study-tracker-nginx-1 Stopping
+ Container study-tracker-nginx-1 Stopped
+ Container study-tracker-nginx-1 Removing
+ Container study-tracker-nginx-1 Removed
+ Container study-tracker-api-1 Stopping
+ Container study-tracker-api-1 Stopped
+ Container study-tracker-api-1 Removing
+ Container study-tracker-api-1 Removed
+ Container study-tracker-mongo-1 Stopping
+ Container study-tracker-mongo-1 Stopped
+ Container study-tracker-mongo-1 Removing
+ Container study-tracker-mongo-1 Removed
+ Network study-tracker_default Removing
+ Network study-tracker_default Removed
+
+$ docker compose up -d --wait
+ Network study-tracker_default Creating
+ Network study-tracker_default Created
+ Container study-tracker-mongo-1 Creating
+ Container study-tracker-mongo-1 Created
+ Container study-tracker-api-1 Creating
+ Container study-tracker-api-1 Created
+ Container study-tracker-nginx-1 Creating
+ Container study-tracker-nginx-1 Created
+ Container study-tracker-mongo-1 Starting
+ Container study-tracker-mongo-1 Started
+ Container study-tracker-mongo-1 Waiting
+ Container study-tracker-mongo-1 Healthy
+ Container study-tracker-api-1 Starting
+ Container study-tracker-api-1 Started
+ Container study-tracker-api-1 Waiting
+ Container study-tracker-api-1 Healthy
+ Container study-tracker-nginx-1 Starting
+ Container study-tracker-nginx-1 Started
+ Container study-tracker-api-1 Waiting
+ Container study-tracker-mongo-1 Waiting
+ Container study-tracker-nginx-1 Waiting
+ Container study-tracker-nginx-1 Healthy
+ Container study-tracker-mongo-1 Healthy
+ Container study-tracker-api-1 Healthy
+$ curl -sSi http://127.0.0.1:8080/api/tasks/6b1dd0f46b9e1938df4e5f73
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+{"title":"Persist across Compose restart","course":{"name":"Web Programming","code":"WEB101","id":"6b1dd0f46b9e1938df4e5f6a"},"status":"todo","createdAt":"2026-12-12T22:55:48.852Z","updatedAt":"2026-12-12T22:55:48.852Z","id":"6b1dd0f46b9e1938df4e5f73"}
+```
+
+</details>
+
+The GET after restart returned the same task ID. Running `docker compose down -v` would also remove the named MongoDB volume and delete the stored task.
+
+<details>
+<summary>Course page refresh in Chrome</summary>
+
+```text
+$ node verification/browser.mjs
+Opened http://127.0.0.1:8080/courses/6b1dd0f46b9e1938df4e5f6a (HTTP 200)
+Reloaded http://127.0.0.1:8080/courses/6b1dd0f46b9e1938df4e5f6a (HTTP 200)
+Web Programming and its task Build the Express routes were visible after refresh.
+The course page displayed the API message: This course still has tasks
+```
+
+</details>
+
+I also opened and refreshed the course URL through the Vite development proxy. The browser showed the same course heading and seeded task after the reload.
+
+<details>
+<summary>API outage and recovery</summary>
+
+```text
+$ docker compose stop api
+ Container study-tracker-api-1 Stopping
+ Container study-tracker-api-1 Stopped
+$ curl -sSi http://127.0.0.1:8080/api/tasks
+HTTP/1.1 502 Bad Gateway
+Content-Type: application/json
+{"error":{"status":502,"message":"API unavailable","details":[]}}
+
+
+$ docker compose start api
+ Container study-tracker-mongo-1 Waiting
+ Container study-tracker-mongo-1 Healthy
+ Container study-tracker-api-1 Starting
+ Container study-tracker-api-1 Started
+curl: (22) The requested URL returned error: 502
+$ curl -sSi http://127.0.0.1:8080/api/tasks/6b1dd0f46b9e1938df4e5f73
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+{"title":"Persist across Compose restart","course":{"name":"Web Programming","code":"WEB101","id":"6b1dd0f46b9e1938df4e5f6a"},"status":"todo","createdAt":"2026-12-12T22:55:48.852Z","updatedAt":"2026-12-12T22:55:48.852Z","id":"6b1dd0f46b9e1938df4e5f73"}
+```
+
+</details>
+
+nginx returned 502 Bad Gateway because the upstream API was stopped. The API became reachable again after its container started and opened its listener.
+
+<details>
+<summary>MongoDB authentication</summary>
+
+```text
+$ docker compose exec -T mongo mongosh --quiet --host mongo --eval db.getSiblingDB\(\"study_tracker\"\).tasks.countDocuments\(\{\}\)
+MongoServerError: Command aggregate requires authentication
+
+$ docker compose exec -T mongo sh -c mongosh\ --quiet\ --host\ mongo\ --username\ \"\$MONGO_INITDB_ROOT_USERNAME\"\ --password\ \"\$MONGO_INITDB_ROOT_PASSWORD\"\ --authenticationDatabase\ admin\ --eval\ \"db.getSiblingDB\(\\\"study_tracker\\\"\).tasks.countDocuments\(\{\}\)\"
+6
+```
+
+</details>
+
+The unauthenticated aggregate command failed. Running the same query with the container credentials returned the task count.
+
 ## Reasoning questions
 
 1. **Why separate `app.js` and `server.js`?** The app file defines how Express handles requests. The server file connects to MongoDB and starts listening. This makes it possible to import the configured app for a check without starting the production listener.
